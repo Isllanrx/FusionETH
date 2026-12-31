@@ -2,6 +2,13 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 const HEAVY_BYTES: u64 = 20_000_000;
 const HEAVY_CONNECTIONS: usize = 4;
+const SPEED_TEST_PORT: u16 = 8080;
+const BULK_SITES: [&str; 4] = [
+    "ooklaserver.net",
+    "nflxvideo.net",
+    "steamcontent.com",
+    "windowsupdate.com",
+];
 const YOUTUBE: &str = "youtube.com";
 
 #[derive(Default)]
@@ -24,6 +31,10 @@ impl Site {
             && self.active.load(Relaxed) >= HEAVY_CONNECTIONS
             && self.bytes.load(Relaxed) >= HEAVY_BYTES
     }
+}
+
+pub fn is_bulk(site: &str, port: u16) -> bool {
+    port == SPEED_TEST_PORT || BULK_SITES.contains(&site)
 }
 
 pub fn site_name(host: &str) -> &str {
@@ -67,5 +78,12 @@ mod tests {
         ] {
             assert_eq!(site_name(host), site);
         }
+    }
+
+    #[test]
+    fn recognizes_bulk_transfers() {
+        assert!(is_bulk("provedor.com.br", 8080));
+        assert!(is_bulk(site_name("a.1.oca.nflxvideo.net"), 443));
+        assert!(!is_bulk("banco.com.br", 443));
     }
 }

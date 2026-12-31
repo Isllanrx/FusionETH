@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -9,7 +10,7 @@ use tokio::time::timeout;
 
 use crate::dns::Resolver;
 use crate::link::Link;
-use crate::site::{Site, site_name};
+use crate::site::{Site, is_bulk, site_name};
 use crate::win;
 
 const AFFINITY: Duration = Duration::from_secs(600);
@@ -26,6 +27,7 @@ pub struct Router {
     system: Arc<Link>,
     affinities: Mutex<HashMap<String, Affinity>>,
     resolver: Resolver,
+    bulk_turn: AtomicUsize,
 }
 
 struct Affinity {
@@ -47,6 +49,7 @@ impl Router {
             system: Arc::new(Link::system()),
             affinities: Mutex::default(),
             resolver: Resolver::default(),
+            bulk_turn: AtomicUsize::new(0),
         }
     }
 
@@ -97,7 +100,11 @@ impl Router {
     }
 
     async fn dial_balanced(&self, name: &str, address: SocketAddrV4) -> io::Result<Route> {
-        let (chosen, site) = self.choose(name, Instant::now());
+        let (chosen, site) = if is_bulk(name, address.port()) {
+            (self.next_bulk_link(), Arc::new(Site::new(name)))
+        } else {
+            self.choose(name, Instant::now())
+        };
         let other = 1 - chosen;
         let main = self.links[chosen].connect(address);
         tokio::pin!(main);
@@ -165,6 +172,15 @@ impl Router {
         (best, site)
     }
 
+    fn next_bulk_link(&self) -> usize {
+        let turn = self.bulk_turn.fetch_add(1, Relaxed) % 2;
+        if self.links[turn].usable() {
+            turn
+        } else {
+            1 - turn
+        }
+    }
+
     fn least_loaded(&self) -> usize {
         let rank = |link: &Link| (!link.usable(), link.cost() / COST_STEP, link.active());
         usize::from(rank(&self.links[1]) < rank(&self.links[0]))
@@ -193,8 +209,6 @@ fn is_local(ip: Ipv4Addr) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::Ordering::Relaxed;
-
     use super::*;
     use crate::win::Adapter;
 
@@ -250,6 +264,15 @@ mod tests {
             congest(&router.links[0]);
             assert_eq!(pick(&router, name), expected);
         }
+    }
+
+    #[test]
+    fn bulk_connections_alternate_and_skip_failed_link() {
+        let router = router();
+        let turns: Vec<_> = (0..4).map(|_| router.next_bulk_link()).collect();
+        assert_eq!(turns, [0, 1, 0, 1]);
+        router.links[0].check(None, Instant::now());
+        assert_eq!([router.next_bulk_link(), router.next_bulk_link()], [1, 1]);
     }
 
     #[test]

@@ -34,6 +34,14 @@ A primeira versão travou uma conexão por 5 s após a queda. A causa provável 
 
 Falta testar: cabo puxado, link conectado sem internet, link congestionado, VPN ligada e repetição das medições. A meta de até 50 ms após a queda não foi comprovada.
 
+## Soma de velocidade, v0.4.0 (2026-12-30)
+Pedido: unificar as duas redes de 300 Mbps em 600 no teste de velocidade, como o channel bonding do Speedify.
+- Implementada a soma por conexão, sem servidor: conexões de volume alternam entre os links.
+- Servidor da Ookla com 8 conexões: 272 Mbps no cabo, 376 no Wi-Fi, 637 com o FusionETH.
+- No Chrome: Fast 670 Mbps; Speedtest 624,79 de download e 465,88 de upload.
+- Falta o channel bonding por pacote, que soma uma única conexão. Depende do túnel da etapa 2. O servidor grátis de 50 Mbps não serve para isso; precisa de pelo menos 600 Mbps.
+- Não testado: filme na Netflix, que usa os mesmos servidores do Fast.
+
 ## Resultado da v0.3.0 (2026-12-30)
 Quatro quedas reais do Wi-Fi seguidas, com o cabo ligado:
 - Queda registrada antes de o medidor externo notar a placa fora (precisão do medidor: dezenas de ms).

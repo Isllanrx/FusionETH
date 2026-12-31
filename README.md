@@ -7,6 +7,7 @@ Usa duas internets ao mesmo tempo no Windows 11 (por exemplo, cabo e Wi-Fi de pr
 - Um proxy HTTP local em `127.0.0.1:17890` recebe as conexões dos programas que respeitam o proxy do Windows (navegadores e a maioria dos aplicativos).
 - Cada site novo vai para o link com menos carga, medida a cada 100 ms pelo tráfego total da placa e pelo aumento de latência.
 - O mesmo site fica no mesmo link até passar 10 minutos sem uso, para não derrubar login de banco e afins com troca de IP. Um site pesado, com 4 ou mais conexões e 20 MB trafegados, pode usar os dois links quando o dele está cheio.
+- Soma de velocidade: testes de velocidade (Speedtest, Fast), Steam e Windows Update alternam cada conexão entre os dois links desde a primeira.
 - Placa desconectada: o Windows avisa e o link sai de uso na hora.
 - Placa conectada, mas sem internet: após 150 ms sem resposta começa uma confirmação rápida; após 200 ms o link para de receber conexões novas; após 350 ms, as conexões presas nele são encerradas para o programa reconectar pelo outro.
 - A sonda é uma consulta DNS pequena a cada 100 ms por link, alternando `1.1.1.1` e `8.8.8.8`. A confirmação abre uma conexão TCP a cada 25 ms, só enquanto há dúvida.
@@ -18,7 +19,7 @@ Não precisa de administrador, driver nem servidor externo.
 
 ## Limites
 
-- A soma vale para várias conexões. Um download de conexão única usa um link só.
+- A soma vale para várias conexões. Um download de conexão única usa um link só; dividir uma mesma conexão exige um servidor externo.
 - Uma conexão aberta no link que caiu não sobrevive: o IP público muda. O programa precisa reconectar, o que navegadores fazem sozinhos. Manter a mesma conexão viva exige um túnel com servidor externo.
 - Jogos, chamadas de voz/vídeo por UDP e programas que ignoram o proxy do Windows não passam por aqui.
 - O nome dos sites é resolvido pelo DNS do Windows. Com um link fora, usa endereços consultados nos últimos 10 minutos ou pergunta também ao `1.1.1.1` pelo link bom.
