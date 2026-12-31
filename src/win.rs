@@ -7,6 +7,7 @@ use std::sync::LazyLock;
 
 use tokio::sync::watch;
 
+use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     ConvertInterfaceAliasToLuid, ConvertInterfaceLuidToIndex, GetBestInterface, GetIfEntry2,
     MIB_IF_ROW2, MIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE, NotifyIpInterfaceChange,
@@ -19,6 +20,9 @@ use windows_sys::Win32::Networking::WinSock::{
     AF_UNSPEC, IP_UNICAST_IF, IPPROTO_IP, SOCKET, setsockopt,
 };
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
 
 static CHANGES: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::Sender::new(0));
 
@@ -91,6 +95,29 @@ pub fn bind_to_interface(socket: &impl AsSocket, index: u32) -> io::Result<()> {
     } else {
         Err(io::Error::last_os_error())
     }
+}
+
+pub fn any_running(names: &[&str]) -> bool {
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return false;
+    }
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut found = false;
+    let mut more = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
+    while more && !found {
+        let end = entry.szExeFile.iter().position(|unit| *unit == 0);
+        let name = String::from_utf16_lossy(&entry.szExeFile[..end.unwrap_or(0)]);
+        found = names
+            .iter()
+            .any(|wanted| wanted.eq_ignore_ascii_case(&name));
+        more = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
+    }
+    unsafe { CloseHandle(snapshot) };
+    found
 }
 
 pub fn notify_proxy_change() {

@@ -1,13 +1,11 @@
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::Ordering::Relaxed;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{sleep, timeout};
 
-use crate::link::ActiveGuard;
 use crate::request::{self, Request};
 use crate::router::{Route, Router};
 
@@ -112,15 +110,14 @@ async fn relay(mut client: TcpStream, route: Route) -> io::Result<()> {
         site,
     } = route;
     let _link_active = link.track();
-    let _site_active = ActiveGuard::new(&site.active);
     let mut drops = link.drops();
     let (client_read, client_write) = client.split();
     let (upstream_read, upstream_write) = stream.split();
     let count_sent = |bytes| {
-        site.bytes.fetch_add(bytes, Relaxed);
+        site.count(bytes, Instant::now());
     };
     let count_received = |bytes| {
-        site.bytes.fetch_add(bytes, Relaxed);
+        site.count(bytes, Instant::now());
         link.count_received(bytes);
     };
     let transfer = async {

@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod dns;
+mod game;
 mod health;
 mod link;
 mod load;
@@ -76,7 +77,8 @@ async fn start(names: [&String; 2]) -> Result<()> {
         "fusioneth iniciado"
     );
     tokio::select! {
-        () = proxy::serve(listener, router) => bail!("servidor encerrado"),
+        () = proxy::serve(listener, router.clone()) => bail!("servidor encerrado"),
+        () = game::watch(router) => bail!("detecção de jogo encerrada"),
         result = monitor::run(links) => {
             result.context("monitorando as placas de rede")?;
             bail!("monitor encerrado")

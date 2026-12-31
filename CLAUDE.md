@@ -7,6 +7,7 @@ Proxy HTTP local em Rust, só para Windows, que balanceia conexões entre duas p
 - `src/main.rs`: comandos `run`, `install`, `uninstall`
 - `src/health.rs`: regra de link vivo ou morto
 - `src/load.rs`: carga do link, por tráfego e latência
+- `src/game.rs`: detecção de jogo aberto, só pela lista de processos
 - `src/dns.rs`: DNS do Windows com reserva direta e pacotes da sonda
 - `src/site.rs`: agrupamento de endereços por site
 - `src/link.rs`: uma placa de rede, seus contadores e a abertura de conexão presa a ela

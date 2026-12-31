@@ -1,6 +1,6 @@
 [package]
 name = "fusioneth"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 license = "MIT"
 authors = ["Isllan Toso"]
@@ -20,6 +20,7 @@ windows-sys = { version = "0.101.0", features = [
     "Win32_Networking_WinInet",
     "Win32_Networking_WinSock",
     "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
 ] }
 
 [lints.clippy]

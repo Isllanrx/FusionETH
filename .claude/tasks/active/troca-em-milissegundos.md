@@ -34,6 +34,19 @@ A primeira versão travou uma conexão por 5 s após a queda. A causa provável 
 
 Falta testar: cabo puxado, link conectado sem internet, link congestionado, VPN ligada e repetição das medições. A meta de até 50 ms após a queda não foi comprovada.
 
+## Modo jogo e downloads, v0.5.0 (2026-12-30)
+- Com `League of Legends.exe` ou `cs2.exe` aberto, tráfego novo sai do link do jogo. Testado com processo falso `cs2.exe` e 8 downloads: cabo em 0 MB/s, ping do servidor da CS2 em 17 ms, sem perda em 6 pacotes. Sem o modo: máximo de 20 ms e 1 perda em 6.
+- Download fora da lista passou a somar os links: 43,6 + 22,2 MB/s.
+- Falta testar com os jogos de verdade.
+
+Latência medida para o túnel (conexão TCP, mediana, cabo / Wi-Fi):
+- Oracle São Paulo: 27 / 21 ms. Oracle Vinhedo: 18 / 41 ms.
+- Chat da Riot no Brasil: 19 / 20 ms. Servidor da partida de LoL: não medido.
+- CS2 São Paulo: 17 ms por ping no cabo.
+- Conclusão: o túnel é viável. Preferir São Paulo, com latência parecida nos dois links.
+
+O túnel está parado até o usuário criar a conta na Oracle, com região de origem em São Paulo.
+
 ## Soma de velocidade, v0.4.0 (2026-12-30)
 Pedido: unificar as duas redes de 300 Mbps em 600 no teste de velocidade, como o channel bonding do Speedify.
 - Implementada a soma por conexão, sem servidor: conexões de volume alternam entre os links.

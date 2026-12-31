@@ -19,7 +19,8 @@ const HEDGE_DELAY: Duration = Duration::from_millis(120);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_ADDRESSES: usize = 3;
 const SLOW_LOOKUP: Duration = Duration::from_secs(1);
-const BUSY_COST: u32 = 50;
+const INTERNET: Ipv4Addr = Ipv4Addr::new(1, 1, 1, 1);
+const NO_LINK: usize = usize::MAX;
 const COST_STEP: u32 = 10;
 
 pub struct Router {
@@ -28,6 +29,7 @@ pub struct Router {
     affinities: Mutex<HashMap<String, Affinity>>,
     resolver: Resolver,
     bulk_turn: AtomicUsize,
+    game_link: AtomicUsize,
 }
 
 struct Affinity {
@@ -50,14 +52,30 @@ impl Router {
             affinities: Mutex::default(),
             resolver: Resolver::default(),
             bulk_turn: AtomicUsize::new(0),
+            game_link: AtomicUsize::new(NO_LINK),
         }
     }
 
     pub fn describe(&self) -> String {
-        self.links
+        let links: String = self
+            .links
             .iter()
             .map(|link| link.describe() + "\n")
-            .collect()
+            .collect();
+        match self.links.get(self.game_link.load(Relaxed)) {
+            Some(link) => format!("{links}modo jogo: {} livre para o jogo\n", link.name()),
+            None => links,
+        }
+    }
+
+    pub fn reserve_for_game(&self, running: bool) {
+        let index = win::best_interface(INTERNET).filter(|_| running);
+        let link = index
+            .and_then(|index| self.links.iter().position(|link| link.index() == index))
+            .unwrap_or(NO_LINK);
+        if self.game_link.swap(link, Relaxed) != link {
+            tracing::info!(ativo = link != NO_LINK, "modo jogo");
+        }
     }
 
     pub async fn dial(&self, host: &str, port: u16) -> io::Result<Route> {
@@ -156,9 +174,7 @@ impl Router {
             if !self.links[affinity.link].alive() {
                 affinity.link = best;
             }
-            let busy = self.links[affinity.link].cost() >= BUSY_COST;
-            let spread = busy && affinity.site.may_spread();
-            let avoid = spread || !self.links[affinity.link].usable();
+            let avoid = affinity.site.may_spread(now) || !self.links[affinity.link].usable();
             let link = if avoid { best } else { affinity.link };
             return (link, affinity.site.clone());
         }
@@ -174,16 +190,22 @@ impl Router {
 
     fn next_bulk_link(&self) -> usize {
         let turn = self.bulk_turn.fetch_add(1, Relaxed) % 2;
-        if self.links[turn].usable() {
-            turn
-        } else {
+        let avoid = turn == self.game_link.load(Relaxed) && self.links[1 - turn].usable();
+        if avoid || !self.links[turn].usable() {
             1 - turn
+        } else {
+            turn
         }
     }
 
     fn least_loaded(&self) -> usize {
-        let rank = |link: &Link| (!link.usable(), link.cost() / COST_STEP, link.active());
-        usize::from(rank(&self.links[1]) < rank(&self.links[0]))
+        let game_link = self.game_link.load(Relaxed);
+        let rank = |at: usize| {
+            let link = &self.links[at];
+            let cost = link.cost() / COST_STEP;
+            (!link.usable(), at == game_link, cost, link.active())
+        };
+        usize::from(rank(1) < rank(0))
     }
 
     fn move_site(&self, name: &str, link: usize) {
@@ -259,8 +281,8 @@ mod tests {
         for (name, expected) in [("downloads.com", 1), ("youtube.com", 0)] {
             let (_, site) = router.choose(name, Instant::now());
             router.move_site(name, 0);
-            site.active.store(8, Relaxed);
-            site.bytes.store(100_000_000, Relaxed);
+            site.count(1, Instant::now() - Duration::from_secs(1));
+            site.count(100_000_000, Instant::now());
             congest(&router.links[0]);
             assert_eq!(pick(&router, name), expected);
         }
@@ -273,6 +295,18 @@ mod tests {
         assert_eq!(turns, [0, 1, 0, 1]);
         router.links[0].check(None, Instant::now());
         assert_eq!([router.next_bulk_link(), router.next_bulk_link()], [1, 1]);
+    }
+
+    #[test]
+    fn game_mode_keeps_new_traffic_off_the_game_link() {
+        let router = router();
+        router.game_link.store(0, Relaxed);
+        congest(&router.links[1]);
+        assert_eq!(pick(&router, "site.com"), 1);
+        assert_eq!([router.next_bulk_link(), router.next_bulk_link()], [1, 1]);
+        router.links[1].check(None, Instant::now());
+        assert_eq!(pick(&router, "outro.com"), 0);
+        assert_eq!([router.next_bulk_link(), router.next_bulk_link()], [0, 0]);
     }
 
     #[test]

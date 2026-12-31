@@ -25,13 +25,6 @@ pub struct Link {
 
 pub struct ActiveGuard<'a>(&'a AtomicUsize);
 
-impl<'a> ActiveGuard<'a> {
-    pub fn new(counter: &'a AtomicUsize) -> Self {
-        counter.fetch_add(1, Relaxed);
-        Self(counter)
-    }
-}
-
 impl Drop for ActiveGuard<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Relaxed);
@@ -144,7 +137,8 @@ impl Link {
     }
 
     pub fn track(&self) -> ActiveGuard<'_> {
-        ActiveGuard::new(&self.active)
+        self.active.fetch_add(1, Relaxed);
+        ActiveGuard(&self.active)
     }
 
     pub fn count_received(&self, bytes: u64) {
