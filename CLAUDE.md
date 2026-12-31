@@ -22,6 +22,7 @@ Proxy HTTP local em Rust, só para Windows, que balanceia conexões entre duas p
 - Lint: `cargo clippy --all-targets`
 - Testes: `cargo nextest run`
 - Build: `cargo build --release`
+- Release: subir `version` no `Cargo.toml` e no `Cargo.lock`, commit no `main` e enviar a tag `vX.Y.Z`; o workflow `ci.yml` publica o `.exe`
 
 ## Invariantes
 

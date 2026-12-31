@@ -26,6 +26,8 @@ Não precisa de administrador, driver nem servidor externo.
 
 ## Uso
 
+Baixe o `fusioneth.exe` na [última release](https://github.com/Isllanrx/FusionETH/releases/latest) ou compile.
+
 Compilar:
 
 ```powershell
