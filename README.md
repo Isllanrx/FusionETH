@@ -8,9 +8,9 @@ Usa duas internets ao mesmo tempo no Windows 11 (por exemplo, cabo e Wi-Fi de pr
 - Cada site novo vai para o link com menos carga, medida a cada 100 ms pelo tráfego total da placa e pelo aumento de latência.
 - O mesmo site fica no mesmo link até passar 10 minutos sem uso, para não derrubar login de banco e afins com troca de IP. Um site pesado, com 4 ou mais conexões e 20 MB trafegados, pode usar os dois links quando o dele está cheio.
 - Placa desconectada: o Windows avisa e o link sai de uso na hora.
-- Placa conectada, mas sem internet: após 300 ms sem resposta o link para de receber conexões novas; após 600 ms, as conexões presas nele são encerradas para o programa reconectar pelo outro.
-- A sonda é uma consulta DNS pequena a cada 100 ms por link, alternando `1.1.1.1` e `8.8.8.8`.
-- Se a conexão não abre em 250 ms, o outro link é tentado em paralelo e o primeiro que responder vence.
+- Placa conectada, mas sem internet: após 150 ms sem resposta começa uma confirmação rápida; após 200 ms o link para de receber conexões novas; após 350 ms, as conexões presas nele são encerradas para o programa reconectar pelo outro.
+- A sonda é uma consulta DNS pequena a cada 100 ms por link, alternando `1.1.1.1` e `8.8.8.8`. A confirmação abre uma conexão TCP a cada 25 ms, só enquanto há dúvida.
+- Se a conexão não abre em 120 ms, o outro link é tentado em paralelo e o primeiro que responder vence.
 - Endereços locais e rotas de VPN seguem a rota normal do Windows.
 - Se o FusionETH parar, o script de proxy manda o Windows usar a conexão direta.
 
@@ -21,7 +21,7 @@ Não precisa de administrador, driver nem servidor externo.
 - A soma vale para várias conexões. Um download de conexão única usa um link só.
 - Uma conexão aberta no link que caiu não sobrevive: o IP público muda. O programa precisa reconectar, o que navegadores fazem sozinhos. Manter a mesma conexão viva exige um túnel com servidor externo.
 - Jogos, chamadas de voz/vídeo por UDP e programas que ignoram o proxy do Windows não passam por aqui.
-- O nome dos sites é resolvido pelo DNS do Windows. Se ele demorar enquanto um link está fora, a consulta vai também ao `1.1.1.1` pelo link bom.
+- O nome dos sites é resolvido pelo DNS do Windows. Com um link fora, usa endereços consultados nos últimos 10 minutos ou pergunta também ao `1.1.1.1` pelo link bom.
 - Somente IPv4.
 
 ## Uso

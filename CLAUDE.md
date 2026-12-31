@@ -29,6 +29,7 @@ Proxy HTTP local em Rust, só para Windows, que balanceia conexões entre duas p
 - O script de proxy termina em `DIRECT`, porque sem isso a falha do programa deixa o usuário sem internet.
 - Endereço local ou com rota por outra placa usa a rota do Windows, porque prender à placa física contornaria a VPN.
 - Só corta conexões do link morto quando o outro está vivo, porque em queda geral o TCP ainda pode se recuperar.
+- A sonda DNS fica em 10 por segundo por link, porque um roteador testado bloqueou DNS perto de 20 por segundo. Para confirmar mais rápido, usar TCP.
 - Latência de servidores de sonda diferentes não se mistura, porque a diferença entre eles vira carga falsa.
 - `googlevideo.com` segue o link do `youtube.com`, porque o endereço do vídeo é preso ao IP.
 - Logs não registram sites acessados.

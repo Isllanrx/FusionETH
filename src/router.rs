@@ -7,13 +7,14 @@ use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
+use crate::dns::Resolver;
 use crate::link::Link;
 use crate::site::{Site, site_name};
-use crate::{dns, win};
+use crate::win;
 
 const AFFINITY: Duration = Duration::from_secs(600);
 const MAX_AFFINITIES: usize = 4096;
-const HEDGE_DELAY: Duration = Duration::from_millis(250);
+const HEDGE_DELAY: Duration = Duration::from_millis(120);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_ADDRESSES: usize = 3;
 const SLOW_LOOKUP: Duration = Duration::from_secs(1);
@@ -24,6 +25,7 @@ pub struct Router {
     links: [Arc<Link>; 2],
     system: Arc<Link>,
     affinities: Mutex<HashMap<String, Affinity>>,
+    resolver: Resolver,
 }
 
 struct Affinity {
@@ -44,6 +46,7 @@ impl Router {
             links,
             system: Arc::new(Link::system()),
             affinities: Mutex::default(),
+            resolver: Resolver::default(),
         }
     }
 
@@ -58,7 +61,7 @@ impl Router {
         let started = Instant::now();
         let addresses = match host.parse() {
             Ok(ip) => vec![ip],
-            Err(_) => dns::resolve(host, &self.links).await?,
+            Err(_) => self.resolver.resolve(host, &self.links).await?,
         };
         let resolved = started.elapsed();
         if resolved > SLOW_LOOKUP {
@@ -143,12 +146,13 @@ impl Router {
             .filter(|affinity| now.duration_since(affinity.used) < AFFINITY);
         if let Some(affinity) = known {
             affinity.used = now;
-            if !self.links[affinity.link].usable() {
+            if !self.links[affinity.link].alive() {
                 affinity.link = best;
             }
             let busy = self.links[affinity.link].cost() >= BUSY_COST;
             let spread = busy && affinity.site.may_spread();
-            let link = if spread { best } else { affinity.link };
+            let avoid = spread || !self.links[affinity.link].usable();
+            let link = if avoid { best } else { affinity.link };
             return (link, affinity.site.clone());
         }
         let site = Arc::new(Site::new(name));

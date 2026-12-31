@@ -34,6 +34,15 @@ A primeira versão travou uma conexão por 5 s após a queda. A causa provável 
 
 Falta testar: cabo puxado, link conectado sem internet, link congestionado, VPN ligada e repetição das medições. A meta de até 50 ms após a queda não foi comprovada.
 
+## Resultado da v0.3.0 (2026-12-30)
+Quatro quedas reais do Wi-Fi seguidas, com o cabo ligado:
+- Queda registrada antes de o medidor externo notar a placa fora (precisão do medidor: dezenas de ms).
+- Páginas novas logo após a queda: 56 a 104 ms, com nomes já consultados.
+- Volta: Wi-Fi em uso 125 a 329 ms depois de a placa reconectar.
+- 45 s com os dois links saturados, cerca de 84 MB/s somados: nenhuma queda falsa.
+
+Placa conectada sem internet: limite programado de 350 ms, coberto só por teste unitário.
+
 ## Situação anterior (v0.1.0)
 - Proxy HTTP local, só para conexões TCP de programas que respeitam o proxy do Windows. Jogos e chamadas por UDP não passam por ele.
 - Wi-Fi derrubado durante um download: nova conexão pelo cabo em 1,2 s. A conexão antiga é cortada.

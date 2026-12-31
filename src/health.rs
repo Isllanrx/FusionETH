@@ -1,7 +1,8 @@
 use std::time::{Duration, Instant};
 
-const SUSPECT_SILENCE: Duration = Duration::from_millis(300);
-const DEAD_SILENCE: Duration = Duration::from_millis(600);
+const DOUBT_SILENCE: Duration = Duration::from_millis(150);
+const SUSPECT_SILENCE: Duration = Duration::from_millis(200);
+const DEAD_SILENCE: Duration = Duration::from_millis(350);
 const REPLIES_TO_REVIVE: u32 = 3;
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -15,7 +16,7 @@ impl Health {
     pub fn reply(&mut self, now: Instant) {
         if self
             .silence(now)
-            .is_none_or(|silence| silence >= SUSPECT_SILENCE)
+            .is_none_or(|silence| silence >= DEAD_SILENCE)
         {
             self.replies = 0;
         }
@@ -39,6 +40,13 @@ impl Health {
 
     pub fn alive(&self) -> bool {
         self.alive
+    }
+
+    pub fn doubtful(&self, now: Instant) -> bool {
+        self.alive
+            && self
+                .silence(now)
+                .is_some_and(|silence| silence >= DOUBT_SILENCE)
     }
 
     pub fn usable(&self, now: Instant) -> bool {
@@ -67,6 +75,8 @@ mod tests {
     fn silence_first_blocks_new_connections_then_kills() {
         let start = Instant::now();
         let mut health = healthy(start);
+        assert!(!health.doubtful(start) && health.doubtful(start + DOUBT_SILENCE));
+        assert!(health.usable(start + DOUBT_SILENCE));
         health.check(start + SUSPECT_SILENCE, true, false);
         assert!(health.alive() && !health.usable(start + SUSPECT_SILENCE));
         health.check(start + DEAD_SILENCE, true, false);
@@ -92,5 +102,15 @@ mod tests {
         assert!(!health.usable(now));
         health.reply(now);
         assert!(health.usable(now));
+    }
+
+    #[test]
+    fn one_lost_probe_does_not_delay_return() {
+        let start = Instant::now();
+        let mut health = Health::default();
+        for tick in 0..REPLIES_TO_REVIVE {
+            health.reply(start + SUSPECT_SILENCE * tick);
+        }
+        assert!(health.alive());
     }
 }

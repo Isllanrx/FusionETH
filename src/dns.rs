@@ -1,6 +1,8 @@
+use std::collections::HashMap;
 use std::io;
 use std::net::Ipv4Addr;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tokio::net::lookup_host;
 use tokio::time::{sleep, timeout};
@@ -9,12 +11,44 @@ use crate::link::Link;
 
 pub const SERVERS: [Ipv4Addr; 2] = [Ipv4Addr::new(1, 1, 1, 1), Ipv4Addr::new(8, 8, 8, 8)];
 pub const PORT: u16 = 53;
-const SYSTEM_HEAD_START: Duration = Duration::from_millis(150);
+const SYSTEM_HEAD_START: Duration = Duration::from_millis(50);
 const DIRECT_TIMEOUT: Duration = Duration::from_secs(1);
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
+const REUSE: Duration = Duration::from_secs(600);
+const MAX_KNOWN: usize = 4096;
 const TYPE_A: [u8; 2] = [0, 1];
 
-pub async fn resolve(host: &str, links: &[impl AsRef<Link>; 2]) -> io::Result<Vec<Ipv4Addr>> {
+#[derive(Default)]
+pub struct Resolver {
+    known: Mutex<HashMap<String, (Vec<Ipv4Addr>, Instant)>>,
+}
+
+impl Resolver {
+    pub async fn resolve(&self, host: &str, links: &[Arc<Link>; 2]) -> io::Result<Vec<Ipv4Addr>> {
+        if links.iter().any(|link| !link.usable()) {
+            let known = self.known().get(host).cloned();
+            if let Some((addresses, _)) = known.filter(|(_, at)| at.elapsed() < REUSE) {
+                return Ok(addresses);
+            }
+        }
+        let addresses = resolve(host, links).await?;
+        let mut known = self.known();
+        if known.len() >= MAX_KNOWN {
+            known.retain(|_, (_, at)| at.elapsed() < REUSE);
+            if known.len() >= MAX_KNOWN {
+                known.clear();
+            }
+        }
+        known.insert(host.to_owned(), (addresses.clone(), Instant::now()));
+        Ok(addresses)
+    }
+
+    fn known(&self) -> MutexGuard<'_, HashMap<String, (Vec<Ipv4Addr>, Instant)>> {
+        self.known.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+async fn resolve(host: &str, links: &[Arc<Link>; 2]) -> io::Result<Vec<Ipv4Addr>> {
     let system = async {
         let addresses = lookup_host((host, 0)).await?;
         Ok(addresses
@@ -27,7 +61,7 @@ pub async fn resolve(host: &str, links: &[impl AsRef<Link>; 2]) -> io::Result<Ve
     let direct = async {
         loop {
             sleep(SYSTEM_HEAD_START).await;
-            let [first, second] = links.each_ref().map(AsRef::as_ref);
+            let [first, second] = links;
             let healthy = match (first.usable(), second.usable()) {
                 (true, false) => first,
                 (false, true) => second,

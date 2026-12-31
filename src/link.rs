@@ -109,6 +109,14 @@ impl Link {
         locked(&self.load).latency(server, rtt);
     }
 
+    pub fn answered(&self, now: Instant) {
+        locked(&self.health).reply(now);
+    }
+
+    pub fn doubtful(&self) -> bool {
+        locked(&self.health).doubtful(Instant::now())
+    }
+
     pub fn check(&self, adapter: Option<Adapter>, now: Instant) {
         let received = self.received.load(Relaxed);
         let receiving = self.checked.swap(received, Relaxed) != received;
