@@ -1,0 +1,32 @@
+[package]
+name = "fusioneth"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["Isllan Toso"]
+description = "Balanceia conexões entre duas internets no Windows e troca de link quando uma cai"
+
+[dependencies]
+anyhow = "1.0.105"
+tokio = { version = "1.55.1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tracing = "0.1.45"
+tracing-appender = "0.2.6"
+tracing-subscriber = "0.3.24"
+winreg = "0.56.0"
+windows-sys = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinInet",
+    "Win32_Networking_WinSock",
+    "Win32_System_Console",
+] }
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
