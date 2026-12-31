@@ -1,12 +1,15 @@
 #![windows_subsystem = "windows"]
 
+mod dns;
 mod health;
 mod link;
+mod load;
 mod monitor;
 mod proxy;
 mod request;
 mod router;
 mod setup;
+mod site;
 mod win;
 
 use std::sync::Arc;
@@ -74,6 +77,9 @@ async fn start(names: [&String; 2]) -> Result<()> {
     );
     tokio::select! {
         () = proxy::serve(listener, router) => bail!("servidor encerrado"),
-        () = monitor::run(links) => bail!("monitor encerrado"),
+        result = monitor::run(links) => {
+            result.context("monitorando as placas de rede")?;
+            bail!("monitor encerrado")
+        }
     }
 }

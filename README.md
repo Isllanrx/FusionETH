@@ -5,8 +5,11 @@ Usa duas internets ao mesmo tempo no Windows 11 (por exemplo, cabo e Wi-Fi de pr
 ## Como funciona
 
 - Um proxy HTTP local em `127.0.0.1:17890` recebe as conexões dos programas que respeitam o proxy do Windows (navegadores e a maioria dos aplicativos).
-- Cada site novo vai para o link com menos carga. O mesmo site fica no mesmo link por 10 minutos, para não derrubar login de banco e afins com troca de IP.
-- Cada link é testado a cada 500 ms. Na primeira falha ele para de receber conexões novas; na segunda, as conexões presas nele são encerradas para o programa reconectar pelo outro.
+- Cada site novo vai para o link com menos carga, medida a cada 100 ms pelo tráfego total da placa e pelo aumento de latência.
+- O mesmo site fica no mesmo link até passar 10 minutos sem uso, para não derrubar login de banco e afins com troca de IP. Um site pesado, com 4 ou mais conexões e 20 MB trafegados, pode usar os dois links quando o dele está cheio.
+- Placa desconectada: o Windows avisa e o link sai de uso na hora.
+- Placa conectada, mas sem internet: após 300 ms sem resposta o link para de receber conexões novas; após 600 ms, as conexões presas nele são encerradas para o programa reconectar pelo outro.
+- A sonda é uma consulta DNS pequena a cada 100 ms por link, alternando `1.1.1.1` e `8.8.8.8`.
 - Se a conexão não abre em 250 ms, o outro link é tentado em paralelo e o primeiro que responder vence.
 - Endereços locais e rotas de VPN seguem a rota normal do Windows.
 - Se o FusionETH parar, o script de proxy manda o Windows usar a conexão direta.
@@ -15,10 +18,10 @@ Não precisa de administrador, driver nem servidor externo.
 
 ## Limites
 
-- A soma vale para várias conexões. Um download de conexão única usa um link só, e um site com várias conexões também fica em um link.
+- A soma vale para várias conexões. Um download de conexão única usa um link só.
 - Uma conexão aberta no link que caiu não sobrevive: o IP público muda. O programa precisa reconectar, o que navegadores fazem sozinhos. Manter a mesma conexão viva exige um túnel com servidor externo.
 - Jogos, chamadas de voz/vídeo por UDP e programas que ignoram o proxy do Windows não passam por aqui.
-- O nome dos sites é resolvido pelo DNS do Windows.
+- O nome dos sites é resolvido pelo DNS do Windows. Se ele demorar enquanto um link está fora, a consulta vai também ao `1.1.1.1` pelo link bom.
 - Somente IPv4.
 
 ## Uso

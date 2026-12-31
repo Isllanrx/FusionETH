@@ -1,26 +1,41 @@
 use std::collections::HashMap;
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use tokio::net::{TcpStream, lookup_host};
+use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 use crate::link::Link;
-use crate::win;
+use crate::site::{Site, site_name};
+use crate::{dns, win};
 
 const AFFINITY: Duration = Duration::from_secs(600);
 const MAX_AFFINITIES: usize = 4096;
 const HEDGE_DELAY: Duration = Duration::from_millis(250);
-const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_ADDRESSES: usize = 3;
+const SLOW_LOOKUP: Duration = Duration::from_secs(1);
+const BUSY_COST: u32 = 50;
+const COST_STEP: u32 = 10;
 
 pub struct Router {
     links: [Arc<Link>; 2],
     system: Arc<Link>,
-    affinities: Mutex<HashMap<String, (usize, Instant)>>,
+    affinities: Mutex<HashMap<String, Affinity>>,
+}
+
+struct Affinity {
+    link: usize,
+    used: Instant,
+    site: Arc<Site>,
+}
+
+pub struct Route {
+    pub stream: TcpStream,
+    pub link: Arc<Link>,
+    pub site: Arc<Site>,
 }
 
 impl Router {
@@ -39,27 +54,32 @@ impl Router {
             .collect()
     }
 
-    pub async fn dial(&self, host: &str, port: u16) -> io::Result<(TcpStream, Arc<Link>)> {
-        let addresses: Vec<SocketAddrV4> = timeout(LOOKUP_TIMEOUT, lookup_host((host, port)))
-            .await??
-            .filter_map(|address| match address {
-                SocketAddr::V4(v4) => Some(v4),
-                SocketAddr::V6(_) => None,
-            })
-            .take(MAX_ADDRESSES)
-            .collect();
+    pub async fn dial(&self, host: &str, port: u16) -> io::Result<Route> {
+        let started = Instant::now();
+        let addresses = match host.parse() {
+            Ok(ip) => vec![ip],
+            Err(_) => dns::resolve(host, &self.links).await?,
+        };
+        let resolved = started.elapsed();
+        if resolved > SLOW_LOOKUP {
+            tracing::info!(ms = resolved.as_millis() as u64, "DNS lento");
+        }
         let mut last_error = io::Error::from(io::ErrorKind::AddrNotAvailable);
-        for address in addresses {
+        for ip in addresses.into_iter().take(MAX_ADDRESSES) {
+            let address = SocketAddrV4::new(ip, port);
             let attempt = async {
-                if self.belongs_to_system(*address.ip()) {
-                    let stream = self.system.connect(address).await?;
-                    Ok((stream, self.system.clone()))
+                if self.belongs_to_system(ip) {
+                    Ok(Route {
+                        stream: self.system.connect(address).await?,
+                        link: self.system.clone(),
+                        site: Arc::default(),
+                    })
                 } else {
-                    self.dial_balanced(host, address).await
+                    self.dial_balanced(site_name(host), address).await
                 }
             };
             match timeout(CONNECT_TIMEOUT, attempt).await {
-                Ok(Ok(connected)) => return Ok(connected),
+                Ok(Ok(route)) => return Ok(route),
                 Ok(Err(error)) => last_error = error,
                 Err(elapsed) => last_error = elapsed.into(),
             }
@@ -73,12 +93,8 @@ impl Router {
                 .is_some_and(|best| self.links.iter().all(|link| link.index() != best))
     }
 
-    async fn dial_balanced(
-        &self,
-        host: &str,
-        address: SocketAddrV4,
-    ) -> io::Result<(TcpStream, Arc<Link>)> {
-        let chosen = self.choose(host, Instant::now());
+    async fn dial_balanced(&self, name: &str, address: SocketAddrV4) -> io::Result<Route> {
+        let (chosen, site) = self.choose(name, Instant::now());
         let other = 1 - chosen;
         let main = self.links[chosen].connect(address);
         tokio::pin!(main);
@@ -101,43 +117,63 @@ impl Router {
             }
         };
         if winner != chosen {
-            self.remember(host, winner, Instant::now());
+            self.move_site(name, winner);
         }
-        Ok((stream, self.links[winner].clone()))
+        Ok(Route {
+            stream,
+            link: self.links[winner].clone(),
+            site,
+        })
     }
 
-    fn choose(&self, host: &str, now: Instant) -> usize {
-        let remembered = self
-            .affinities
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(host)
-            .filter(|(_, used)| now.duration_since(*used) < AFFINITY)
-            .map(|(link, _)| *link);
-        let chosen = remembered
-            .filter(|link| self.links[*link].health().usable())
-            .unwrap_or_else(|| self.least_loaded());
-        self.remember(host, chosen, now);
-        chosen
-    }
-
-    fn least_loaded(&self) -> usize {
-        let cost = |link: &Link| (!link.health().usable(), link.load());
-        usize::from(cost(&self.links[1]) < cost(&self.links[0]))
-    }
-
-    fn remember(&self, host: &str, link: usize, now: Instant) {
+    fn choose(&self, name: &str, now: Instant) -> (usize, Arc<Site>) {
         let mut affinities = self
             .affinities
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if affinities.len() >= MAX_AFFINITIES {
-            affinities.retain(|_, (_, used)| now.duration_since(*used) < AFFINITY);
+            affinities.retain(|_, affinity| now.duration_since(affinity.used) < AFFINITY);
             if affinities.len() >= MAX_AFFINITIES {
                 affinities.clear();
             }
         }
-        affinities.insert(host.to_owned(), (link, now));
+        let best = self.least_loaded();
+        let known = affinities
+            .get_mut(name)
+            .filter(|affinity| now.duration_since(affinity.used) < AFFINITY);
+        if let Some(affinity) = known {
+            affinity.used = now;
+            if !self.links[affinity.link].usable() {
+                affinity.link = best;
+            }
+            let busy = self.links[affinity.link].cost() >= BUSY_COST;
+            let spread = busy && affinity.site.may_spread();
+            let link = if spread { best } else { affinity.link };
+            return (link, affinity.site.clone());
+        }
+        let site = Arc::new(Site::new(name));
+        let affinity = Affinity {
+            link: best,
+            used: now,
+            site: site.clone(),
+        };
+        affinities.insert(name.to_owned(), affinity);
+        (best, site)
+    }
+
+    fn least_loaded(&self) -> usize {
+        let rank = |link: &Link| (!link.usable(), link.cost() / COST_STEP, link.active());
+        usize::from(rank(&self.links[1]) < rank(&self.links[0]))
+    }
+
+    fn move_site(&self, name: &str, link: usize) {
+        let mut affinities = self
+            .affinities
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(affinity) = affinities.get_mut(name) {
+            affinity.link = link;
+        }
     }
 }
 
@@ -153,40 +189,75 @@ fn is_local(ip: Ipv4Addr) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::Ordering::Relaxed;
+
     use super::*;
+    use crate::win::Adapter;
 
     fn router() -> Router {
         let links = ["a", "b"].map(|name| Arc::new(Link::interface(name)));
         for link in &links {
-            (0..3).for_each(|_| link.observe(Some(Duration::ZERO), false));
+            (0..3).for_each(|_| link.reply(0, Duration::from_millis(10), Instant::now()));
         }
         Router::new(links)
     }
 
-    #[test]
-    fn spreads_hosts_by_active_connections() {
-        let router = router();
-        let first = router.choose("um.com", Instant::now());
-        let _busy = router.links[first].track();
-        assert_ne!(first, router.choose("dois.com", Instant::now()));
+    fn pick(router: &Router, name: &str) -> usize {
+        router.choose(name, Instant::now()).0
+    }
+
+    fn congest(link: &Link) {
+        (0..20).for_each(|_| link.reply(0, Duration::from_millis(120), Instant::now()));
     }
 
     #[test]
-    fn keeps_host_on_same_link_until_affinity_expires() {
+    fn new_site_avoids_congested_link() {
         let router = router();
-        let now = Instant::now();
-        assert_eq!(router.choose("banco.com", now), 0);
+        congest(&router.links[0]);
+        let _busy = router.links[1].track();
+        assert_eq!(pick(&router, "um.com"), 1);
+    }
+
+    #[test]
+    fn spreads_sites_by_active_connections() {
+        let router = router();
+        assert_eq!(pick(&router, "um.com"), 0);
         let _busy = router.links[0].track();
-        assert_eq!(router.choose("banco.com", now), 0);
-        assert_eq!(router.choose("banco.com", now + AFFINITY), 1);
+        assert_eq!(pick(&router, "dois.com"), 1);
     }
 
     #[test]
-    fn leaves_failing_link_at_first_failure() {
+    fn light_site_keeps_link_until_affinity_expires() {
         let router = router();
-        assert_eq!(router.choose("site.com", Instant::now()), 0);
-        router.links[0].observe(None, false);
-        assert_eq!(router.choose("site.com", Instant::now()), 1);
+        assert_eq!(pick(&router, "banco.com"), 0);
+        congest(&router.links[0]);
+        assert_eq!(pick(&router, "banco.com"), 0);
+        assert_eq!(router.choose("banco.com", Instant::now() + AFFINITY).0, 1);
+    }
+
+    #[test]
+    fn heavy_site_uses_both_links_when_its_link_is_busy() {
+        let router = router();
+        for (name, expected) in [("downloads.com", 1), ("youtube.com", 0)] {
+            let (_, site) = router.choose(name, Instant::now());
+            router.move_site(name, 0);
+            site.active.store(8, Relaxed);
+            site.bytes.store(100_000_000, Relaxed);
+            congest(&router.links[0]);
+            assert_eq!(pick(&router, name), expected);
+        }
+    }
+
+    #[test]
+    fn leaves_disconnected_adapter_at_once() {
+        let router = router();
+        assert_eq!(pick(&router, "site.com"), 0);
+        let adapter = Adapter {
+            connected: false,
+            bytes: 0,
+        };
+        router.links[0].check(Some(adapter), Instant::now());
+        assert_eq!(pick(&router, "site.com"), 1);
     }
 
     #[test]

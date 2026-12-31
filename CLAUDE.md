@@ -6,8 +6,11 @@ Proxy HTTP local em Rust, só para Windows, que balanceia conexões entre duas p
 
 - `src/main.rs`: comandos `run`, `install`, `uninstall`
 - `src/health.rs`: regra de link vivo ou morto
+- `src/load.rs`: carga do link, por tráfego e latência
+- `src/dns.rs`: DNS do Windows com reserva direta e pacotes da sonda
+- `src/site.rs`: agrupamento de endereços por site
 - `src/link.rs`: uma placa de rede, seus contadores e a abertura de conexão presa a ela
-- `src/monitor.rs`: teste periódico dos links e corte das conexões do link morto
+- `src/monitor.rs`: sonda dos links, aviso de queda do Windows e corte das conexões do link morto
 - `src/router.rs`: escolha do link, afinidade por site e tentativa paralela
 - `src/request.rs`: leitura do pedido HTTP
 - `src/proxy.rs` e `src/proxy.pac`: servidor, repasse de dados e script de proxy
@@ -26,6 +29,8 @@ Proxy HTTP local em Rust, só para Windows, que balanceia conexões entre duas p
 - O script de proxy termina em `DIRECT`, porque sem isso a falha do programa deixa o usuário sem internet.
 - Endereço local ou com rota por outra placa usa a rota do Windows, porque prender à placa física contornaria a VPN.
 - Só corta conexões do link morto quando o outro está vivo, porque em queda geral o TCP ainda pode se recuperar.
+- Latência de servidores de sonda diferentes não se mistura, porque a diferença entre eles vira carga falsa.
+- `googlevideo.com` segue o link do `youtube.com`, porque o endereço do vídeo é preso ao IP.
 - Logs não registram sites acessados.
 - Código sem comentários e arquivos com até 400 linhas; explicações ficam em `.md`.
 

@@ -1,17 +1,62 @@
+use std::ffi::c_void;
 use std::io;
 use std::net::Ipv4Addr;
 use std::os::windows::io::{AsRawSocket, AsSocket};
 use std::ptr;
+use std::sync::LazyLock;
+
+use tokio::sync::watch;
 
 use windows_sys::Win32::NetworkManagement::IpHelper::{
-    ConvertInterfaceAliasToLuid, ConvertInterfaceLuidToIndex, GetBestInterface,
+    ConvertInterfaceAliasToLuid, ConvertInterfaceLuidToIndex, GetBestInterface, GetIfEntry2,
+    MIB_IF_ROW2, MIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE, NotifyIpInterfaceChange,
 };
-use windows_sys::Win32::NetworkManagement::Ndis::NET_LUID_LH;
+use windows_sys::Win32::NetworkManagement::Ndis::{IfOperStatusUp, NET_LUID_LH};
 use windows_sys::Win32::Networking::WinInet::{
     INTERNET_OPTION_REFRESH, INTERNET_OPTION_SETTINGS_CHANGED, InternetSetOptionW,
 };
-use windows_sys::Win32::Networking::WinSock::{IP_UNICAST_IF, IPPROTO_IP, SOCKET, setsockopt};
+use windows_sys::Win32::Networking::WinSock::{
+    AF_UNSPEC, IP_UNICAST_IF, IPPROTO_IP, SOCKET, setsockopt,
+};
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+
+static CHANGES: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::Sender::new(0));
+
+pub struct Adapter {
+    pub connected: bool,
+    pub bytes: u64,
+}
+
+pub fn adapter(index: u32) -> Option<Adapter> {
+    let mut row = MIB_IF_ROW2 {
+        InterfaceIndex: index,
+        ..Default::default()
+    };
+    let found = index != 0 && unsafe { GetIfEntry2(&mut row) } == 0;
+    found.then(|| Adapter {
+        connected: row.OperStatus == IfOperStatusUp,
+        bytes: row.InOctets + row.OutOctets,
+    })
+}
+
+unsafe extern "system" fn on_change(
+    _: *const c_void,
+    _: *const MIB_IPINTERFACE_ROW,
+    _: MIB_NOTIFICATION_TYPE,
+) {
+    CHANGES.send_modify(|count| *count += 1);
+}
+
+pub fn watch_network_changes() -> io::Result<watch::Receiver<u64>> {
+    let mut handle = ptr::null_mut();
+    let status =
+        unsafe { NotifyIpInterfaceChange(AF_UNSPEC, Some(on_change), ptr::null(), 0, &mut handle) };
+    if status == 0 {
+        Ok(CHANGES.subscribe())
+    } else {
+        Err(io::Error::from_raw_os_error(status as i32))
+    }
+}
 
 pub fn interface_index(alias: &str) -> Option<u32> {
     let wide: Vec<u16> = alias.encode_utf16().chain([0]).collect();

@@ -1,23 +1,39 @@
-const FAILS_TO_DIE: u32 = 2;
-const SUCCESSES_TO_REVIVE: u32 = 3;
+use std::time::{Duration, Instant};
+
+const SUSPECT_SILENCE: Duration = Duration::from_millis(300);
+const DEAD_SILENCE: Duration = Duration::from_millis(600);
+const REPLIES_TO_REVIVE: u32 = 3;
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Health {
     alive: bool,
-    fails: u32,
-    successes: u32,
+    last_sign: Option<Instant>,
+    replies: u32,
 }
 
 impl Health {
-    pub fn observe(&mut self, success: bool) {
-        if success {
-            self.fails = 0;
-            self.successes += 1;
-            self.alive |= self.successes >= SUCCESSES_TO_REVIVE;
-        } else {
-            self.successes = 0;
-            self.fails += 1;
-            self.alive &= self.fails < FAILS_TO_DIE;
+    pub fn reply(&mut self, now: Instant) {
+        if self
+            .silence(now)
+            .is_none_or(|silence| silence >= SUSPECT_SILENCE)
+        {
+            self.replies = 0;
+        }
+        self.last_sign = Some(now);
+        self.replies += 1;
+        self.alive |= self.replies >= REPLIES_TO_REVIVE;
+    }
+
+    pub fn check(&mut self, now: Instant, connected: bool, receiving: bool) {
+        if !connected {
+            *self = Self::default();
+        } else if self.alive && receiving {
+            self.last_sign = Some(now);
+        } else if self
+            .silence(now)
+            .is_none_or(|silence| silence >= DEAD_SILENCE)
+        {
+            self.alive = false;
         }
     }
 
@@ -25,8 +41,15 @@ impl Health {
         self.alive
     }
 
-    pub fn usable(&self) -> bool {
-        self.alive && self.fails == 0
+    pub fn usable(&self, now: Instant) -> bool {
+        self.alive
+            && self
+                .silence(now)
+                .is_some_and(|silence| silence < SUSPECT_SILENCE)
+    }
+
+    fn silence(&self, now: Instant) -> Option<Duration> {
+        self.last_sign.map(|last| now.duration_since(last))
     }
 }
 
@@ -34,30 +57,40 @@ impl Health {
 mod tests {
     use super::*;
 
-    fn healthy() -> Health {
+    fn healthy(now: Instant) -> Health {
         let mut health = Health::default();
-        (0..SUCCESSES_TO_REVIVE).for_each(|_| health.observe(true));
+        (0..REPLIES_TO_REVIVE).for_each(|_| health.reply(now));
         health
     }
 
     #[test]
-    fn first_failure_stops_new_connections_but_keeps_existing() {
-        let mut health = healthy();
-        health.observe(false);
-        assert!(health.alive());
-        assert!(!health.usable());
+    fn silence_first_blocks_new_connections_then_kills() {
+        let start = Instant::now();
+        let mut health = healthy(start);
+        health.check(start + SUSPECT_SILENCE, true, false);
+        assert!(health.alive() && !health.usable(start + SUSPECT_SILENCE));
+        health.check(start + DEAD_SILENCE, true, false);
+        assert!(!health.alive());
     }
 
     #[test]
-    fn second_failure_kills_and_single_success_does_not_revive() {
-        let mut health = healthy();
-        health.observe(false);
-        health.observe(false);
+    fn incoming_data_keeps_congested_link_alive() {
+        let start = Instant::now();
+        let mut health = healthy(start);
+        health.check(start + DEAD_SILENCE, true, true);
+        assert!(health.usable(start + DEAD_SILENCE));
+    }
+
+    #[test]
+    fn disconnected_adapter_dies_at_once_and_needs_three_replies() {
+        let now = Instant::now();
+        let mut health = healthy(now);
+        health.check(now, false, true);
         assert!(!health.alive());
-        health.observe(true);
-        assert!(!health.alive());
-        health.observe(true);
-        health.observe(true);
-        assert!(health.usable());
+        health.reply(now);
+        health.reply(now);
+        assert!(!health.usable(now));
+        health.reply(now);
+        assert!(health.usable(now));
     }
 }

@@ -1,15 +1,15 @@
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{sleep, timeout};
 
-use crate::link::Link;
+use crate::link::ActiveGuard;
 use crate::request::{self, Request};
-use crate::router::Router;
+use crate::router::{Route, Router};
 
 const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_HEAD: usize = 64 * 1024;
@@ -44,23 +44,23 @@ async fn handle(mut client: TcpStream, router: &Router) -> io::Result<()> {
         Some(Request::Tunnel { host, port }) => (host, port, None),
         Some(Request::Forward { host, port, head }) => (host, port, Some(head)),
     };
-    let (mut upstream, link) = match router.dial(&host, port).await {
-        Ok(connected) => connected,
+    let mut route = match router.dial(&host, port).await {
+        Ok(route) => route,
         Err(error) => {
             respond(&mut client, "502 Bad Gateway", "text/plain", "").await?;
             return Err(error);
         }
     };
     match head {
-        Some(head) => upstream.write_all(head.as_bytes()).await?,
+        Some(head) => route.stream.write_all(head.as_bytes()).await?,
         None => {
             client
                 .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
                 .await?
         }
     }
-    upstream.write_all(&body).await?;
-    relay(client, upstream, &link).await
+    route.stream.write_all(&body).await?;
+    relay(client, route).await
 }
 
 async fn read_head(client: &mut TcpStream) -> io::Result<(String, Vec<u8>)> {
@@ -105,15 +105,28 @@ async fn respond(client: &mut TcpStream, status: &str, kind: &str, body: &str) -
     client.shutdown().await
 }
 
-async fn relay(mut client: TcpStream, mut upstream: TcpStream, link: &Link) -> io::Result<()> {
-    let _active = link.track();
+async fn relay(mut client: TcpStream, route: Route) -> io::Result<()> {
+    let Route {
+        mut stream,
+        link,
+        site,
+    } = route;
+    let _link_active = link.track();
+    let _site_active = ActiveGuard::new(&site.active);
     let mut drops = link.drops();
     let (client_read, client_write) = client.split();
-    let (upstream_read, upstream_write) = upstream.split();
+    let (upstream_read, upstream_write) = stream.split();
+    let count_sent = |bytes| {
+        site.bytes.fetch_add(bytes, Relaxed);
+    };
+    let count_received = |bytes| {
+        site.bytes.fetch_add(bytes, Relaxed);
+        link.count_received(bytes);
+    };
     let transfer = async {
         tokio::try_join!(
-            pump(client_read, upstream_write, &link.sent),
-            pump(upstream_read, client_write, &link.received),
+            pump(client_read, upstream_write, count_sent),
+            pump(upstream_read, client_write, count_received),
         )
     };
     tokio::select! {
@@ -125,7 +138,7 @@ async fn relay(mut client: TcpStream, mut upstream: TcpStream, link: &Link) -> i
 async fn pump(
     mut from: impl AsyncRead + Unpin,
     mut to: impl AsyncWrite + Unpin,
-    counter: &AtomicU64,
+    count: impl Fn(u64),
 ) -> io::Result<()> {
     let mut buffer = vec![0; BUFFER];
     loop {
@@ -133,14 +146,15 @@ async fn pump(
         if read == 0 {
             return to.shutdown().await;
         }
+        count(read as u64);
         to.write_all(&buffer[..read]).await?;
-        counter.fetch_add(read as u64, Relaxed);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::link::Link;
 
     async fn pair() -> (TcpStream, TcpStream) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -154,8 +168,12 @@ mod tests {
         let link = Arc::new(Link::system());
         let (mut browser, client) = pair().await;
         let (upstream, mut server) = pair().await;
-        let relayed = link.clone();
-        let task = tokio::spawn(async move { relay(client, upstream, &relayed).await });
+        let route = Route {
+            stream: upstream,
+            link: link.clone(),
+            site: Arc::default(),
+        };
+        let task = tokio::spawn(relay(client, route));
 
         server.write_all(b"oi").await.unwrap();
         let mut received = [0; 2];

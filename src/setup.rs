@@ -1,7 +1,8 @@
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::{env, fs, io, process};
+use std::time::Duration;
+use std::{env, fs, io, process, thread};
 
 use anyhow::{Context, Result, bail};
 use winreg::RegKey;
@@ -14,6 +15,7 @@ const INTERNET_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet 
 const PAC_VALUE: &str = "AutoConfigURL";
 const PAC_URL: &str = "http://127.0.0.1:17890/proxy.pac";
 const APP: &str = "fusioneth";
+const COPY_ATTEMPTS: u32 = 20;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub fn data_dir() -> Result<PathBuf> {
@@ -35,7 +37,7 @@ pub fn install(links: &[String; 2]) -> Result<()> {
     stop_running()?;
     let target = data_dir()?.join("fusioneth.exe");
     fs::create_dir_all(data_dir()?)?;
-    fs::copy(env::current_exe()?, &target)
+    copy_when_released(&env::current_exe()?, &target)
         .with_context(|| format!("copiando para {}", target.display()))?;
     let command = format!(
         r#""{}" run "{}" "{}""#,
@@ -68,6 +70,18 @@ fn open(path: &str) -> Result<RegKey> {
     RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey_with_flags(path, KEY_READ | KEY_WRITE)
         .with_context(|| format!("abrindo HKCU\\{path}"))
+}
+
+fn copy_when_released(source: &Path, target: &Path) -> io::Result<()> {
+    let mut attempts = 0;
+    while let Err(error) = fs::copy(source, target) {
+        attempts += 1;
+        if attempts == COPY_ATTEMPTS {
+            return Err(error);
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
 }
 
 fn stop_running() -> Result<()> {

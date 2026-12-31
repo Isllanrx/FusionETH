@@ -1,113 +1,95 @@
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::io;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
-use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
-use tokio::time::{sleep, timeout};
+use tokio::net::UdpSocket;
+use tokio::sync::watch;
+use tokio::time::{MissedTickBehavior, interval, sleep};
 
 use crate::link::Link;
+use crate::{dns, win};
 
-const TARGETS: [SocketAddrV4; 2] = [
-    SocketAddrV4::new(Ipv4Addr::new(1, 1, 1, 1), 443),
-    SocketAddrV4::new(Ipv4Addr::new(8, 8, 8, 8), 443),
-];
-const INTERVAL: Duration = Duration::from_millis(500);
-const RETRY_INTERVAL: Duration = Duration::from_millis(100);
-const PROBE_TIMEOUT: Duration = Duration::from_millis(600);
-const SECOND_TARGET_DELAY: Duration = Duration::from_millis(200);
+const INTERVAL: Duration = Duration::from_millis(100);
+const PENDING: usize = 64;
 
-pub async fn run(links: [Arc<Link>; 2]) {
+pub async fn run(links: [Arc<Link>; 2]) -> io::Result<()> {
+    let changes = win::watch_network_changes()?;
     let [first, second] = &links;
-    let mut meters = [Meter::new(), Meter::new()];
-    let [first_meter, second_meter] = &mut meters;
+    tokio::join!(
+        watch_link(first, second, changes.clone()),
+        watch_link(second, first, changes),
+    );
+    Ok(())
+}
+
+async fn watch_link(link: &Link, other: &Link, mut changes: watch::Receiver<u64>) {
     loop {
-        tokio::join!(check(first, first_meter), check(second, second_meter));
-        drop_if_replaceable(first, second);
-        drop_if_replaceable(second, first);
-        let failing = links
-            .iter()
-            .any(|link| link.health().alive() && !link.health().usable());
-        sleep(if failing { RETRY_INTERVAL } else { INTERVAL }).await;
-    }
-}
-
-struct Meter {
-    received: u64,
-    sent: u64,
-    at: Instant,
-}
-
-impl Meter {
-    fn new() -> Self {
-        Self {
-            received: 0,
-            sent: 0,
-            at: Instant::now(),
+        link.refresh_index();
+        if let Ok(socket) = link.datagram().await {
+            probe(link, other, &socket, &mut changes).await;
         }
-    }
-
-    fn sample(&mut self, link: &Link) -> u64 {
-        let current = Self {
-            received: link.received.load(Relaxed),
-            sent: link.sent.load(Relaxed),
-            at: Instant::now(),
-        };
-        let moved = current.received - self.received + current.sent - self.sent;
-        let elapsed = current.at.duration_since(self.at).as_secs_f64();
-        *self = current;
-        (moved as f64 / elapsed.max(0.001)) as u64
+        evaluate(link, other);
+        sleep(INTERVAL).await;
     }
 }
 
-async fn check(link: &Link, meter: &mut Meter) {
-    link.refresh_index();
-    let received = link.received.load(Relaxed);
-    let latency = probe(link).await;
-    let now_received = link.received.load(Relaxed);
-    link.set_rate(meter.sample(link));
-
-    let was_alive = link.health().alive();
-    link.observe(latency, now_received > received);
-    match (was_alive, link.health().alive()) {
-        (true, false) => tracing::warn!(link = link.name(), "link caiu"),
-        (false, true) => tracing::info!(link = link.name(), "link no ar"),
-        _ => {}
-    }
-}
-
-async fn probe(link: &Link) -> Option<Duration> {
-    let started = Instant::now();
-    let attempt = async {
-        let backup = async {
-            sleep(SECOND_TARGET_DELAY).await;
-            link.connect(TARGETS[1]).await
-        };
-        let main = link.connect(TARGETS[0]);
-        tokio::pin!(main, backup);
+async fn probe(link: &Link, other: &Link, socket: &UdpSocket, changes: &mut watch::Receiver<u64>) {
+    let index = link.index();
+    let mut pending = [None::<(u16, Instant)>; PENDING];
+    let mut sequence = 0u16;
+    let mut buffer = [0; 1500];
+    let mut ticker = interval(INTERVAL);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
         tokio::select! {
-            result = &mut main => match result {
-                Ok(stream) => Ok(stream),
-                Err(_) => backup.await,
-            },
-            result = &mut backup => match result {
-                Ok(stream) => Ok(stream),
-                Err(_) => main.await,
+            _ = ticker.tick() => {
+                if link.refresh_index() != index {
+                    return;
+                }
+                sequence = sequence.wrapping_add(1);
+                pending[usize::from(sequence) % PENDING] = Some((sequence, Instant::now()));
+                let server = dns::SERVERS[usize::from(sequence) % dns::SERVERS.len()];
+                let query = dns::query(sequence, "");
+                if let Err(error) = socket.send_to(&query, (server, dns::PORT)).await {
+                    tracing::debug!(link = link.name(), %error, "sonda não enviada");
+                }
+                evaluate(link, other);
+            }
+            Ok(()) = changes.changed() => evaluate(link, other),
+            result = socket.recv_from(&mut buffer) => match result {
+                Ok((length, from)) if length >= 2 && is_server(from) => {
+                    let id = u16::from_be_bytes([buffer[0], buffer[1]]);
+                    let slot = &mut pending[usize::from(id) % PENDING];
+                    if let Some((_, sent)) = slot.take_if(|(expected, _)| *expected == id) {
+                        let was_alive = link.alive();
+                        let now = Instant::now();
+                        link.reply(usize::from(id) % dns::SERVERS.len(), now.duration_since(sent), now);
+                        if !was_alive && link.alive() {
+                            tracing::info!(link = link.name(), "link no ar");
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => sleep(Duration::from_millis(10)).await,
             },
         }
-    };
-    match timeout(PROBE_TIMEOUT, attempt).await {
-        Ok(Ok(_)) => Some(started.elapsed()),
-        _ => None,
     }
 }
 
-fn drop_if_replaceable(link: &Link, other: &Link) {
-    if !link.health().alive() && other.health().usable() && link.active() > 0 {
-        tracing::warn!(
-            link = link.name(),
-            conexoes = link.active(),
-            "migrando conexões"
-        );
+fn is_server(address: SocketAddr) -> bool {
+    dns::SERVERS
+        .iter()
+        .any(|server: &Ipv4Addr| address.ip() == *server)
+}
+
+fn evaluate(link: &Link, other: &Link) {
+    let was_alive = link.alive();
+    link.check(win::adapter(link.index()), Instant::now());
+    if was_alive && !link.alive() {
+        tracing::warn!(link = link.name(), conexoes = link.active(), "link caiu");
+    }
+    if !link.alive() && link.active() > 0 && other.usable() {
         link.drop_connections();
     }
 }
